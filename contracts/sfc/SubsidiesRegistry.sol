@@ -35,13 +35,9 @@ contract SubsidiesRegistry is ISubsidiesRegistry, OwnableUpgradeable, UUPSUpgrad
     uint256 public deductFeesGasLimit;
 
     event Sponsored(bytes32 indexed fundId, address indexed sponsor, uint256 amount);
-    event Withdrawn(bytes32 indexed fundId, address indexed sponsor, uint256 amount);
 
     error NotNode();
     error NotSponsored();
-    error NothingToWithdraw();
-    error TransferFailed();
-    error NotAllowedInSponsoredTx();
     error ZeroFundId();
     error NoFundsAttached();
     error NotInitialized();
@@ -249,52 +245,6 @@ contract SubsidiesRegistry is ISubsidiesRegistry, OwnableUpgradeable, UUPSUpgrad
         emit Sponsored(fundId, msg.sender, msg.value);
     }
 
-    /// @notice Withdraw funds from a sponsorship fund.
-    /// @dev A sponsor can withdraw up to their proportional share of the fund's available balance.
-    ///      Withdrawals are blocked in sponsored transactions to prevent abuse.
-    /// @param fundId The unique identifier of the sponsorship fund.
-    /// @param amount The requested withdrawal amount (in wei). If larger than the maximum allowed,
-    ///        it will be capped to the sponsor's withdrawable share.
-    function withdraw(bytes32 fundId, uint256 amount) external whenNotPaused {
-        require(fundId != bytes32(0), ZeroFundId());
-        Fund storage fund = sponsorships[fundId];
-        uint256 maxAmount = _availableToWithdraw(fund, msg.sender);
-        if (amount > maxAmount) amount = maxAmount;
-        require(amount != 0, NothingToWithdraw());
-        require(tx.gasprice != 0, NotAllowedInSponsoredTx());
-
-        // Calculate the proportional amount to subtract from the sponsor's contribution record:
-        // Adding (fund.available - 1) before division simulates rounding up:
-        // toSubtract = ceil(amount * fund.totalContributions / fund.available)
-        uint256 toSubtract = (amount * fund.totalContributions + fund.available - 1) / fund.available;
-        fund.available -= amount;
-        fund.contributors[msg.sender] -= toSubtract;
-        fund.totalContributions -= toSubtract;
-
-        (bool success, ) = msg.sender.call{value: amount}("");
-        require(success, TransferFailed());
-
-        emit Withdrawn(fundId, msg.sender, amount);
-    }
-
-    /// @notice Get amount of funds available for a sponsor to withdraw from a fund
-    /// @param fundId The fund to withdrawn
-    /// @param _sponsor The withdrawing sponsor
-    function availableToWithdraw(bytes32 fundId, address _sponsor) external view returns (uint256) {
-        Fund storage fund = sponsorships[fundId];
-        return _availableToWithdraw(fund, _sponsor);
-    }
-
-    /// @notice Get amount of funds available for a sponsor to withdraw from a fund
-    /// @param fund The fund to withdrawn
-    /// @param _sponsor The withdrawing sponsor
-    function _availableToWithdraw(Fund storage fund, address _sponsor) private view returns (uint256) {
-        if (fund.totalContributions == 0) {
-            return 0;
-        }
-        return (fund.available * fund.contributors[_sponsor]) / fund.totalContributions;
-    }
-
     /// @notice Get the currently available funds for sponsorship under the given fund.
     /// @param fundId The unique identifier of the sponsorship fund.
     /// @return The amount of funds (in wei) currently available to cover sponsored transactions.
@@ -303,7 +253,8 @@ contract SubsidiesRegistry is ISubsidiesRegistry, OwnableUpgradeable, UUPSUpgrad
     }
 
     /// @notice Get the total amount of contributions ever made to a given sponsorship fund.
-    /// @dev This value increases when sponsors deposit, and decreases proportionally when withdrawals happen.
+    /// @dev This value increases when sponsors deposit, it is not decreased by fees deduction.
+    ///      Withdrawals made before their removal from the contract are subtracted.
     /// @param fundId The unique identifier of the sponsorship fund.
     /// @return The total contributed amount (in wei) for the specified fund.
     function getTotalContributions(bytes32 fundId) external view returns (uint256) {
@@ -342,12 +293,12 @@ contract SubsidiesRegistry is ISubsidiesRegistry, OwnableUpgradeable, UUPSUpgrad
         deductFeesGasLimit = newLimit;
     }
 
-    /// @notice Pause the contract, preventing sponsorships to be set up or withdrawn.
+    /// @notice Pause the contract, preventing new sponsorships and disabling sponsoring of transactions.
     function pause() external onlyOwner {
         _pause();
     }
 
-    /// @notice Unpause the contract, allowing sponsorships to be set up or withdrawn again.
+    /// @notice Unpause the contract, allowing new sponsorships and sponsoring of transactions again.
     function unpause() external onlyOwner {
         _unpause();
     }
